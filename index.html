@@ -8,7 +8,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Alex+Brush&family=Cinzel:wght@700;800&family=Inter:wght@400;500;600;700&family=Orbitron:wght@600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
     <style>
-        
+        /* ==========================================================================
+           VARIABLES & RESET GLOBAL (GEOMETRIE FIXE ZERO DEFORMATION)
+           ========================================================================== */
         :root {
             --gold-bright: #e6c670;
             --gold-mid: #c5a044;
@@ -42,7 +44,10 @@
             gap: 20px;
         }
 
-      
+        /* ==========================================================================
+           CONTENEUR DE MISE À L'ÉCHELLE PROPORTIONNELLE EXACTE (#playerStage)
+           Dimensions calculées dynamiquement en JS : (1400 * scale) x (263 * scale)
+           ========================================================================== */
         #playerStage {
             position: relative;
             width: 1400px;
@@ -51,7 +56,7 @@
             margin: 0 auto;
         }
 
-        
+        /* Châssis natif verrouillé à exactement 1400px x 263px */
         #marantzChassis {
             position: absolute;
             top: 0;
@@ -138,7 +143,9 @@
         .foot-left { left: 110px; }
         .foot-right { right: 110px; }
 
-        
+        /* ==========================================================================
+           SÉRIGRAPHIE DORÉE & TYPOGRAPHIE MATÉRIELLE
+           ========================================================================== */
         .gold-label {
             color: var(--gold-bright);
             text-shadow: 0 1px 1px rgba(0, 0, 0, 0.95);
@@ -148,7 +155,9 @@
             white-space: nowrap;
         }
 
-      
+        /* ==========================================================================
+           COLONNE GAUCHE (left: 34px, width: 472px) — Tiroir CD élargi aux proportions réelles
+           ========================================================================== */
         .left-col-upper {
             position: absolute;
             top: 16px;
@@ -1706,6 +1715,153 @@
                 }
             });
 
+            // ==========================================================================
+            // CONTRÔLE NATIF CHROME / EDGE (MEDIA SESSION API & TOUCHES MULTIMÉDIAS)
+            // ==========================================================================
+            function setupBrowserMediaSession() {
+                if (!('mediaSession' in navigator)) return;
+
+                const actionHandlers = [
+                    ['play', () => playAudio()],
+                    ['pause', () => pauseAudio()],
+                    ['stop', () => {
+                        if (state.powered) stopAudio();
+                    }],
+                    ['previoustrack', () => prevTrack()],
+                    ['nexttrack', () => nextTrack(false)],
+                    ['seekbackward', (details) => {
+                        if (!state.powered || state.tracks.length === 0) return;
+                        const skipOffset = (details && details.seekOffset) || 5;
+                        audioEngine.currentTime = Math.max(0, audioEngine.currentTime - skipOffset);
+                        updateVFD();
+                        syncMediaSessionPosition();
+                    }],
+                    ['seekforward', (details) => {
+                        if (!state.powered || state.tracks.length === 0) return;
+                        const skipOffset = (details && details.seekOffset) || 5;
+                        audioEngine.currentTime = Math.min(audioEngine.duration || 0, audioEngine.currentTime + skipOffset);
+                        updateVFD();
+                        syncMediaSessionPosition();
+                    }],
+                    ['seekto', (details) => {
+                        if (!state.powered || state.tracks.length === 0 || !details || typeof details.seekTime !== 'number') return;
+                        if (details.fastSeek && 'fastSeek' in audioEngine) {
+                            audioEngine.fastSeek(details.seekTime);
+                        } else {
+                            audioEngine.currentTime = details.seekTime;
+                        }
+                        updateVFD();
+                        syncMediaSessionPosition();
+                    }]
+                ];
+
+                for (const [action, handler] of actionHandlers) {
+                    try {
+                        navigator.mediaSession.setActionHandler(action, handler);
+                    } catch (err) {
+                        // Action non prise en charge par cette version du navigateur
+                    }
+                }
+            }
+
+            function syncMediaSessionMetadata() {
+                if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
+
+                if (!state.powered || state.tracks.length === 0) {
+                    navigator.mediaSession.metadata = null;
+                    navigator.mediaSession.playbackState = 'none';
+                    return;
+                }
+
+                const track = state.tracks[state.currentIndex];
+                const trackNum = String(state.currentIndex + 1).padStart(2, '0');
+                const totalTracks = String(state.tracks.length).padStart(2, '0');
+
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: `${trackNum}. ${track.title}`,
+                    artist: 'Marantz CD-63 MkII KI Signature',
+                    album: `Compact Disc Digital Audio (${trackNum}/${totalTracks})`,
+                    artwork: [
+                        { src: 'img/cd_logo.png', sizes: '512x512', type: 'image/png' }
+                    ]
+                });
+            }
+
+            function syncMediaSessionPlaybackState() {
+                if (!('mediaSession' in navigator)) return;
+                if (!state.powered || state.tracks.length === 0) {
+                    navigator.mediaSession.playbackState = 'none';
+                } else if (state.isPlaying && !state.isPaused) {
+                    navigator.mediaSession.playbackState = 'playing';
+                } else if (state.isPaused) {
+                    navigator.mediaSession.playbackState = 'paused';
+                } else {
+                    navigator.mediaSession.playbackState = 'none';
+                }
+            }
+
+            function syncMediaSessionPosition() {
+                if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
+                const duration = audioEngine.duration;
+                if (!Number.isFinite(duration) || duration <= 0) return;
+
+                try {
+                    navigator.mediaSession.setPositionState({
+                        duration: duration,
+                        playbackRate: audioEngine.playbackRate || 1,
+                        position: Math.min(audioEngine.currentTime || 0, duration)
+                    });
+                } catch (err) {
+                    // Position transitoire avant chargement complet
+                }
+            }
+
+            // Synchronisation automatique avec les événements audio pour Chrome et Edge
+            audioEngine.addEventListener('play', () => {
+                syncMediaSessionMetadata();
+                syncMediaSessionPlaybackState();
+                syncMediaSessionPosition();
+            });
+
+            audioEngine.addEventListener('pause', () => {
+                syncMediaSessionPlaybackState();
+                syncMediaSessionPosition();
+            });
+
+            audioEngine.addEventListener('loadedmetadata', () => {
+                syncMediaSessionMetadata();
+                syncMediaSessionPosition();
+            });
+
+            audioEngine.addEventListener('timeupdate', () => {
+                syncMediaSessionPosition();
+            });
+
+            // Raccourcis clavier (Espace = Lecture/Pause, Flèches Gauche/Droite = -5s/+5s)
+            document.addEventListener('keydown', (e) => {
+                if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+                if (!state.powered) return;
+
+                if (e.code === 'Space') {
+                    e.preventDefault();
+                    if (state.isPlaying && !state.isPaused) {
+                        pauseAudio();
+                    } else {
+                        playAudio();
+                    }
+                } else if (e.code === 'ArrowRight' && state.tracks.length > 0) {
+                    e.preventDefault();
+                    audioEngine.currentTime = Math.min(audioEngine.duration || 0, audioEngine.currentTime + 5);
+                    updateVFD();
+                    syncMediaSessionPosition();
+                } else if (e.code === 'ArrowLeft' && state.tracks.length > 0) {
+                    e.preventDefault();
+                    audioEngine.currentTime = Math.max(0, audioEngine.currentTime - 5);
+                    updateVFD();
+                    syncMediaSessionPosition();
+                }
+            });
+
             document.getElementById('btnCancel').addEventListener('click', () => {
                 if (!state.powered) return;
                 state.programQueue = [];
@@ -1785,6 +1941,7 @@
 
             // Démarrage à vide (NO DISC)
             audioEngine.volume = state.volume;
+            setupBrowserMediaSession();
             buildHardwareControls();
             resetToEmptyDisc();
         });
